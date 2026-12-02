@@ -1,0 +1,13 @@
+# Exemplo de sudoers restrito para o usuário de gerenciamento.
+# Instale em /etc/sudoers.d/lsm com permissões 0440 e valide com visudo -c.
+#
+# O usuário servermanager NÃO deve ter shell irrestrito como root.
+# Cada entrada aponta para um script com caminho fixo e sem curingas.
+#
+# Não use `Defaults:servermanager !requiretty`: o padrão do Ubuntu já permite
+# execução sem TTY e algumas compilações do sudo não reconhecem essa opção.
+
+servermanager ALL=(root) NOPASSWD: /usr/local/sbin/lsm-system-info
+servermanager ALL=(root) NOPASSWD: /usr/local/sbin/lsm-apt-refresh
+servermanager ALL=(root) NOPASSWD: /usr/local/sbin/lsm-apt-upgrade --confirmed
+servermanager ALL=(root) NOPASSWD: /usr/local/sbin/lsm-reboot --confirmed

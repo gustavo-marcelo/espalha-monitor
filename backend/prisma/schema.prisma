@@ -1,0 +1,249 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  OPERATOR
+  VIEWER
+}
+
+enum ServerStatus {
+  UNKNOWN
+  ONLINE
+  OFFLINE
+  DEGRADED
+  MAINTENANCE
+}
+
+enum JobType {
+  CONNECTION_TEST
+  METRICS_SNAPSHOT
+  DISK_SNAPSHOT
+  APT_REFRESH
+  APT_UPGRADE
+  REBOOT
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model AppUser {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique @db.VarChar(255)
+  displayName  String   @map("display_name") @db.VarChar(120)
+  passwordHash String   @map("password_hash")
+  role         UserRole @default(VIEWER)
+  enabled      Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  auditEvents AuditEvent[]
+  approvedJobs Job[] @relation("JobApprovedBy")
+
+  @@map("app_user")
+}
+
+model ServerGroup {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(100)
+  description String?
+  priority    Int      @default(100)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  servers ManagedServer[]
+
+  @@map("server_group")
+}
+
+model SshIdentity {
+  id                   String   @id @default(uuid()) @db.Uuid
+  name                 String   @unique @db.VarChar(100)
+  remoteUsername       String   @map("remote_username") @db.VarChar(100)
+  privateKeyRef        String   @map("private_key_ref") @db.VarChar(500)
+  publicKeyFingerprint String   @map("public_key_fingerprint") @db.VarChar(255)
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  servers ManagedServer[]
+
+  @@map("ssh_identity")
+}
+
+model ManagedServer {
+  id                  String       @id @default(uuid()) @db.Uuid
+  groupId             String?      @map("group_id") @db.Uuid
+  identityId          String       @map("identity_id") @db.Uuid
+  name                String       @unique @db.VarChar(100)
+  hostname            String?      @db.VarChar(255)
+  address             String       @db.VarChar(255)
+  sshPort             Int          @default(22) @map("ssh_port")
+  sshUsername         String       @map("ssh_username") @db.VarChar(100)
+  distribution        String?      @db.VarChar(100)
+  distributionVersion String?      @map("distribution_version") @db.VarChar(50)
+  kernelVersion       String?      @map("kernel_version") @db.VarChar(100)
+  status              ServerStatus @default(UNKNOWN)
+  enabled             Boolean      @default(true)
+  rebootRequired      Boolean      @default(false) @map("reboot_required")
+  lastSeenAt          DateTime?    @map("last_seen_at") @db.Timestamptz(6)
+  lastCheckAt         DateTime?    @map("last_check_at") @db.Timestamptz(6)
+  createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  group    ServerGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  identity SshIdentity  @relation(fields: [identityId], references: [id], onDelete: Restrict)
+
+  auditEvents     AuditEvent[]
+  jobs            Job[]
+  metricSnapshots MetricSnapshot[]
+  diskSnapshots   DiskSnapshot[]
+  aptInventories  AptInventory[]
+  aptUpdates      AptUpdate[]
+
+  @@unique([address, sshPort])
+  @@index([groupId])
+  @@index([status])
+  @@map("managed_server")
+}
+
+model AuditEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  actorId   String?  @map("actor_id") @db.Uuid
+  serverId  String?  @map("server_id") @db.Uuid
+  action    String   @db.VarChar(80)
+  details   Json     @default("{}")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor  AppUser?       @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  server ManagedServer? @relation(fields: [serverId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([serverId, createdAt])
+  @@map("audit_event")
+}
+
+model Job {
+  id        String   @id @default(uuid()) @db.Uuid
+  serverId  String   @map("server_id") @db.Uuid
+  type      JobType
+  status    JobStatus @default(PENDING)
+  payload   Json     @default("{}")
+  error     String?  @db.VarChar(1000)
+  requiresApproval Boolean @default(false) @map("requires_approval")
+  approvedById String? @map("approved_by_id") @db.Uuid
+  approvedAt DateTime? @map("approved_at") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt DateTime? @map("started_at") @db.Timestamptz(6)
+  finishedAt DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  server     ManagedServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  executions JobExecution[]
+  approvedBy AppUser? @relation("JobApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  aptInventories AptInventory[]
+
+  @@index([serverId, status, createdAt])
+  @@index([status, createdAt])
+  @@index([requiresApproval, approvedAt])
+  @@map("job")
+}
+
+model JobExecution {
+  id        String   @id @default(uuid()) @db.Uuid
+  jobId     String   @map("job_id") @db.Uuid
+  attempt   Int      @default(1)
+  startedAt DateTime @default(now()) @map("started_at") @db.Timestamptz(6)
+  finishedAt DateTime? @map("finished_at") @db.Timestamptz(6)
+  exitCode  Int?
+  stdout    String?  @db.Text
+  stderr    String?  @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@map("job_execution")
+}
+
+model MetricSnapshot {
+  id               String   @id @default(uuid()) @db.Uuid
+  serverId         String   @map("server_id") @db.Uuid
+  cpuCores         Int?     @map("cpu_cores")
+  cpuLoad1         Float?   @map("cpu_load_1")
+  cpuLoad5         Float?   @map("cpu_load_5")
+  cpuLoad15        Float?   @map("cpu_load_15")
+  memoryTotal      BigInt?  @map("memory_total") @db.BigInt
+  memoryFree       BigInt?  @map("memory_free") @db.BigInt
+  memoryAvailable  BigInt?  @map("memory_available") @db.BigInt
+  diskTotal        BigInt?  @map("disk_total") @db.BigInt
+  diskFree         BigInt?  @map("disk_free") @db.BigInt
+  uptimeSeconds    Float?   @map("uptime_seconds")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  server ManagedServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@index([serverId, createdAt])
+  @@map("metric_snapshot")
+}
+
+model DiskSnapshot {
+  id         String   @id @default(uuid()) @db.Uuid
+  serverId   String   @map("server_id") @db.Uuid
+  filesystem String   @map("filesystem") @db.VarChar(255)
+  size       BigInt?  @map("size") @db.BigInt
+  used       BigInt?  @map("used") @db.BigInt
+  available  BigInt?  @map("available") @db.BigInt
+  usePercent Float?   @map("use_percent")
+  mountpoint String   @map("mountpoint") @db.VarChar(255)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  server ManagedServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@index([serverId, createdAt])
+  @@map("disk_snapshot")
+}
+
+model AptInventory {
+  id             String   @id @default(uuid()) @db.Uuid
+  serverId       String   @map("server_id") @db.Uuid
+  jobId          String?  @map("job_id") @db.Uuid
+  collectedAt    DateTime @default(now()) @map("collected_at") @db.Timestamptz(6)
+  packageCount   Int      @default(0) @map("package_count")
+  securityCount  Int      @default(0) @map("security_count")
+  rebootRequired Boolean  @default(false) @map("reboot_required")
+
+  server   ManagedServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  job      Job?          @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  packages AptUpdate[]
+
+  @@index([serverId, collectedAt])
+  @@map("apt_inventory")
+}
+
+model AptUpdate {
+  id             String   @id @default(uuid()) @db.Uuid
+  inventoryId    String   @map("inventory_id") @db.Uuid
+  serverId       String   @map("server_id") @db.Uuid
+  packageName    String   @map("package_name") @db.VarChar(255)
+  currentVersion String?  @map("current_version") @db.VarChar(100)
+  candidateVersion String? @map("candidate_version") @db.VarChar(100)
+  origin         String?  @db.VarChar(255)
+  isSecurity     Boolean  @default(false) @map("is_security")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  inventory AptInventory  @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+  server    ManagedServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@index([inventoryId])
+  @@index([serverId, createdAt])
+  @@index([isSecurity])
+  @@map("apt_update")
+}
